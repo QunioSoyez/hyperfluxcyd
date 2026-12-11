@@ -675,6 +675,30 @@ void test_menu_hits() {
   TEST_ASSERT_TRUE(hitMenu(center(yes), false).target != MenuTarget::ConfirmYes);
 }
 
+// Every menu button on screen, none overlapping; preset buttons wide enough for "Hip-Hop" (60 px at 15 px).
+void test_menu_layout_fits() {
+  struct Item { MenuTarget t; int n; };
+  const Item items[] = {{MenuTarget::Back, 1},   {MenuTarget::Preset, 4}, {MenuTarget::Slot, 3},
+                        {MenuTarget::Swing, 3},  {MenuTarget::Volume, 4}, {MenuTarget::Led, 1},
+                        {MenuTarget::Flip, 1},   {MenuTarget::Clear, 1}};
+  Rect all[20];
+  int count = 0;
+  for (const Item& it : items)
+    for (int i = 0; i < it.n; ++i) {
+      const Rect r = menuButtonRect(it.t, i);
+      TEST_ASSERT_TRUE(r.x >= 0 && r.y >= 0 && r.x + r.w <= 320 && r.y + r.h <= 240);
+      TEST_ASSERT_TRUE(r.h >= 34);
+      all[count++] = r;
+    }
+  for (int a = 0; a < count; ++a)
+    for (int b = a + 1; b < count; ++b) {
+      const bool apart = all[a].x + all[a].w <= all[b].x || all[b].x + all[b].w <= all[a].x ||
+                         all[a].y + all[a].h <= all[b].y || all[b].y + all[b].h <= all[a].y;
+      TEST_ASSERT_TRUE_MESSAGE(apart, "menu buttons overlap");
+    }
+  for (int i = 0; i < 4; ++i) TEST_ASSERT_TRUE(menuButtonRect(MenuTarget::Preset, i).w >= 70);
+}
+
 // ---------- LED + row colors ----------
 
 void test_led_none() { TEST_ASSERT_EQUAL_HEX32(0, ledColorFor(0)); }
@@ -756,6 +780,7 @@ int main() {
   RUN_TEST(test_hit_edges);
   RUN_TEST(test_hit_buttons);
   RUN_TEST(test_menu_hits);
+  RUN_TEST(test_menu_layout_fits);
   RUN_TEST(test_led_none);
   RUN_TEST(test_led_single_row);
   RUN_TEST(test_led_mix);

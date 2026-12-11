@@ -1,6 +1,5 @@
-// HyperFlux CYD - sequencer screen (plan Task 9). Menu, saving, LED and flip come in Task 10;
-// splash and idle in Task 11.
-// TEMPORARY serial command (Task 9 Step 2): p = load the next preset (switch beats mid-play).
+// HyperFlux CYD - app state machine: main sequencer screen, menu and confirm dialog.
+// Beats and settings auto-save to flash 3 s after the last change. Splash and idle come in Task 11.
 #include <Arduino.h>
 
 #include "audio.h"
@@ -8,8 +7,12 @@
 #include "display.h"
 #include "gesture.h"
 #include "layout.h"
+#include "led.h"
 #include "presets.h"
+#include "save_codec.h"
 #include "screen_main.h"
+#include "screen_menu.h"
+#include "storage.h"
 #include "touch.h"
 #include "touch_press.h"
 
@@ -17,23 +20,47 @@ namespace {
 
 constexpr uint32_t PAGE_PIN_MS = 4000;  // a page tapped while playing stays put this long after the last touch
 
-Beat beat;
+enum class State { Main, Menu, Confirm };
+enum class Pending { Replace, Clear };
+
+SaveData save;
+State state = State::Main;
+Pending pending = Pending::Clear;
+int pendingPreset = 0;
+
 int page = 0;
 bool playing = false;
 int shownStep = -1;  // step the playhead is drawn on, -1 = none
 bool pagePinned = false;
 uint32_t lastTouchMs = 0;
-int presetIdx = 0;
 
 PressTracker press;
 Repeater bpmRepeat;
-MainHit downHit{MainTarget::None, 0, 0};
+MainHit downHit{MainTarget::None, 0, 0};  // main-screen target of the current press
+SaveDebouncer saver;
+
+Beat& beat() { return save.slots[save.settings.currentSlot]; }
+
+void changed() {
+  audioSetBeat(beat());
+  saver.markDirty(millis());
+}
+
+// ---------- main screen ----------
 
 void showPage(int p) {
   if (p == page) return;
   page = p;
   mainDrawPages(page);
-  mainDrawGrid(beat, page, shownStep);
+  mainDrawGrid(beat(), page, shownStep);
+}
+
+void enterMain() {
+  state = State::Main;
+  pagePinned = false;
+  shownStep = playing ? audioCurrentStep() : -1;
+  if (playing) page = pageOf(shownStep);
+  mainDrawAll(beat(), page, shownStep, playing);
 }
 
 void setPlaying(bool on) {
@@ -43,35 +70,33 @@ void setPlaying(bool on) {
   pagePinned = false;
   shownStep = -1;
   mainDrawPlayButton(on);
-  if (old >= 0) mainDrawColumn(beat, old, false);
+  if (old >= 0) mainDrawColumn(beat(), old, false);
   if (!on) showPage(0);  // stop = back to step 1
-  Serial.println(on ? "play" : "stop");
 }
 
 void changeBpm(int delta) {
-  const uint16_t bpm = clampBpm(beat.bpm + delta);
-  if (bpm == beat.bpm) return;
-  beat.bpm = bpm;
-  audioSetBeat(beat);
+  const uint16_t bpm = clampBpm(beat().bpm + delta);
+  if (bpm == beat().bpm) return;
+  beat().bpm = bpm;
+  changed();
   mainDrawBpm(bpm);
 }
 
 void redrawRow(int row) {
-  mainDrawRowLabel(beat, row);
+  mainDrawRowLabel(beat(), row);
   for (int col = 0; col < PAGE_STEPS; ++col) {
     const int step = stepFor(page, col);
-    mainDrawCell(beat, row, step, step == shownStep);
+    mainDrawCell(beat(), row, step, step == shownStep);
   }
 }
 
-void onDown(const MainHit& hit) {
+void mainDown(const MainHit& hit) {
   switch (hit.target) {
     case MainTarget::Cell: {
       const int step = stepFor(page, hit.col);
-      toggleStep(beat, hit.row, step);
-      audioSetBeat(beat);
-      mainDrawCell(beat, hit.row, step, step == shownStep);
-      Serial.printf("row %d step %2d %s\n", hit.row, step + 1, stepOn(beat, hit.row, step) ? "on" : "off");
+      toggleStep(beat(), hit.row, step);
+      changed();
+      mainDrawCell(beat(), hit.row, step, step == shownStep);
       break;
     }
     case MainTarget::Play:
@@ -83,89 +108,174 @@ void onDown(const MainHit& hit) {
       if (playing) pagePinned = true;
       break;
     case MainTarget::Menu:
-      Serial.println("menu (Task 10)");
+      state = State::Menu;
+      menuDraw(save);
       break;
     default:  // RowLabel acts on release; BPM +/- go through the Repeater
       break;
   }
 }
 
-void onUp(const MainHit& hit) {
+void mainUp(const MainHit& hit) {
   if (hit.target == MainTarget::RowLabel) {  // mute on release (a future hold-to-swap won't also mute)
-    toggleMute(beat, hit.row);
-    audioSetBeat(beat);
+    toggleMute(beat(), hit.row);
+    changed();
     redrawRow(hit.row);
-    Serial.printf("row %d %s\n", hit.row, isMuted(beat, hit.row) ? "muted" : "unmuted");
-  }
-}
-
-void handleTouch(uint32_t now) {
-  int rawX = 0, rawY = 0;
-  const bool pressed = touchRead(rawX, rawY);
-  const Point p = pressed ? mapTouch(rawX, rawY, false, TOUCH_CAL) : Point{};
-  if (pressed) lastTouchMs = now;
-  const PressEvent ev = press.update(pressed, p, now);
-  if (ev == PressEvent::Down) {
-    downHit = hitMain(press.downAt());
-    onDown(downHit);
-  }
-  const bool bpmHeld =
-      press.held() && (downHit.target == MainTarget::BpmDown || downHit.target == MainTarget::BpmUp);
-  if (bpmRepeat.update(bpmHeld, now)) changeBpm(downHit.target == MainTarget::BpmUp ? 1 : -1);
-  if (ev == PressEvent::Up) {
-    onUp(downHit);
-    downHit = MainHit{MainTarget::None, 0, 0};
   }
 }
 
 void followPlayhead(uint32_t now) {
-  if (!playing) return;
+  if (!playing || state != State::Main) return;
   if (pagePinned && now - lastTouchMs >= PAGE_PIN_MS) pagePinned = false;
   const int step = audioCurrentStep();
   if (step != shownStep) {
     const int old = shownStep;
     shownStep = step;
-    if (old >= 0) mainDrawColumn(beat, old, false);  // no-op if that step isn't on the shown page
-    mainDrawColumn(beat, step, true);
+    if (old >= 0) mainDrawColumn(beat(), old, false);  // no-op if that step isn't on the shown page
+    mainDrawColumn(beat(), step, true);
   }
   if (!pagePinned && pageOf(step) != page) showPage(pageOf(step));
 }
 
-void handleSerial() {
-  if (!Serial.available()) return;
-  if (Serial.read() != 'p') return;
-  presetIdx = (presetIdx + 1) % PRESET_COUNT;
-  beat = presetBeat(presetIdx);
-  audioSetBeat(beat);
-  mainDrawBpm(beat.bpm);
-  for (int row = 0; row < ROWS; ++row) mainDrawRowLabel(beat, row);
-  mainDrawGrid(beat, page, shownStep);
-  Serial.printf("preset %s (%u BPM) at step %d\n", presetName(presetIdx), beat.bpm, audioCurrentStep() + 1);
+// ---------- menu ----------
+
+void loadPreset(int i) {
+  beat() = presetBeat(i);
+  changed();
+  Serial.printf("beat %d = %s\n", save.settings.currentSlot + 1, presetName(i));
+  enterMain();
+}
+
+void askConfirm(Pending what, int preset) {
+  pending = what;
+  pendingPreset = preset;
+  state = State::Confirm;
+  char q[48];
+  if (what == Pending::Replace)
+    snprintf(q, sizeof(q), "Replace beat %d with %s?", save.settings.currentSlot + 1, presetName(preset));
+  else
+    snprintf(q, sizeof(q), "Clear beat %d?", save.settings.currentSlot + 1);
+  menuDrawConfirm(q);
+}
+
+void menuDown(const MenuHit& hit) {
+  Settings& s = save.settings;
+  switch (hit.target) {
+    case MenuTarget::Back:
+      enterMain();
+      break;
+    case MenuTarget::Preset:
+      if (isEmpty(beat())) loadPreset(hit.index);
+      else askConfirm(Pending::Replace, hit.index);
+      break;
+    case MenuTarget::Slot:
+      s.currentSlot = hit.index;
+      changed();  // the new slot's beat takes over at the next step
+      enterMain();
+      break;
+    case MenuTarget::Swing:
+      beat().swing = Swing(hit.index);
+      changed();
+      menuDrawButtons(save);
+      break;
+    case MenuTarget::Volume:
+      s.volume = hit.index;
+      audioSetVolume(s.volume);
+      saver.markDirty(millis());
+      if (!playing && s.volume > 0) audioPreview(0, beat().sound[0]);  // hear the new level
+      menuDrawButtons(save);
+      break;
+    case MenuTarget::Led:
+      s.led = !s.led;
+      ledEnable(s.led);
+      saver.markDirty(millis());
+      menuDrawButtons(save);
+      break;
+    case MenuTarget::Flip:
+      s.flipped = !s.flipped;
+      displaySetFlipped(s.flipped);
+      saver.markDirty(millis());
+      menuDraw(save);
+      break;
+    case MenuTarget::Clear:
+      if (!isEmpty(beat())) askConfirm(Pending::Clear, 0);
+      break;
+    default:
+      break;
+  }
+}
+
+void confirmDown(const MenuHit& hit) {
+  if (hit.target == MenuTarget::ConfirmYes) {
+    if (pending == Pending::Replace) {
+      loadPreset(pendingPreset);
+    } else {
+      clearSteps(beat());
+      changed();
+      enterMain();
+    }
+  } else if (hit.target == MenuTarget::ConfirmNo) {
+    state = State::Menu;
+    menuDraw(save);
+  }
+}
+
+// ---------- touch ----------
+
+void handleTouch(uint32_t now) {
+  int rawX = 0, rawY = 0;
+  const bool pressed = touchRead(rawX, rawY);
+  const Point p = pressed ? mapTouch(rawX, rawY, save.settings.flipped, TOUCH_CAL) : Point{};
+  if (pressed) lastTouchMs = now;
+  const PressEvent ev = press.update(pressed, p, now);
+  if (ev == PressEvent::Down) {
+    downHit = MainHit{MainTarget::None, 0, 0};
+    switch (state) {
+      case State::Main:
+        downHit = hitMain(press.downAt());
+        mainDown(downHit);
+        break;
+      case State::Menu:
+        menuDown(hitMenu(press.downAt(), false));
+        break;
+      case State::Confirm:
+        confirmDown(hitMenu(press.downAt(), true));
+        break;
+    }
+  }
+  const bool bpmHeld = state == State::Main && press.held() &&
+                       (downHit.target == MainTarget::BpmDown || downHit.target == MainTarget::BpmUp);
+  if (bpmRepeat.update(bpmHeld, now)) changeBpm(downHit.target == MainTarget::BpmUp ? 1 : -1);
+  if (ev == PressEvent::Up) {
+    if (state == State::Main) mainUp(downHit);
+    downHit = MainHit{MainTarget::None, 0, 0};
+  }
 }
 
 }  // namespace
 
 void setup() {
   Serial.begin(115200);
-  for (int pin : {PIN_LED_R, PIN_LED_G, PIN_LED_B}) {  // active LOW: HIGH = off (LED glow is Task 10)
-    pinMode(pin, OUTPUT);
-    digitalWrite(pin, HIGH);
-  }
-  displayBegin(false);
+  save = storageLoad();
+  ledBegin();
+  ledEnable(save.settings.led);
+  displayBegin(save.settings.flipped);
   touchBegin();
-  beat = presetBeat(presetIdx);
   audioBegin();
-  audioSetVolume(2);
-  audioSetBeat(beat);
-  mainDrawAll(beat, page, -1, false);
-  Serial.println("HyperFlux Task 9: sequencer screen. Serial: p = next preset");
+  audioSetVolume(save.settings.volume);
+  audioSetBeat(beat());
+  enterMain();
+  Serial.printf("HyperFlux: beat %d, volume %u, LED %s, %s\n", save.settings.currentSlot + 1, save.settings.volume,
+                save.settings.led ? "on" : "off", save.settings.flipped ? "flipped" : "normal");
 }
 
 void loop() {
   const uint32_t now = millis();
   handleTouch(now);
   followPlayhead(now);
-  audioTakeHits();  // LED comes in Task 10; just keep the mask from piling up
-  handleSerial();
+  const uint8_t hits = audioTakeHits();
+  if (hits) ledFlash(hits, now);
+  ledUpdate(now);
+  if (saver.due(now)) storageSave(save);
   delay(2);
 }

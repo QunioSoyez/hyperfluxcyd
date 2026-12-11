@@ -36,5 +36,5 @@ struct MenuHit {
 // confirmOpen: the "Replace beat N...?" / "Clear beat N?" dialog is showing; only Yes / No respond.
 MenuHit hitMenu(Point p, bool confirmOpen);
 Rect menuButtonRect(MenuTarget t, int index);  // bad target/index -> empty
-Rect menuRowLabelRect(MenuTarget t);           // "Presets:", "My beats:", ... text area for Preset..Volume
+Rect menuRowLabelRect(MenuTarget t);           // "Beats", "Swing", "Volume" text area; Preset (full-width row) -> empty
 Rect confirmBoxRect();                         // dialog background

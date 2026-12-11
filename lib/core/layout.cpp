@@ -87,6 +87,8 @@ Rect menuButtonRect(MenuTarget t, int index) {
   const int row = menuRow(t);
   if (row >= 0) {
     if (index < 0 || index >= menuCount(t)) return EMPTY;
+    // Presets use the full width (no row label) so "Hip-Hop" fits.
+    if (t == MenuTarget::Preset) return Rect{4 + index * 78, MENU_ROW_Y[row], 75, MENU_ROW_H};
     const int pitch = (t == MenuTarget::Swing || t == MenuTarget::Slot) ? 81 : 61;
     const int w = pitch - 3;
     return Rect{MENU_LEFT + index * pitch, MENU_ROW_Y[row], w, MENU_ROW_H};
@@ -105,7 +107,7 @@ Rect menuButtonRect(MenuTarget t, int index) {
 
 Rect menuRowLabelRect(MenuTarget t) {
   const int row = menuRow(t);
-  if (row < 0) return EMPTY;
+  if (row <= 0) return EMPTY;  // Preset row has no label
   return Rect{4, MENU_ROW_Y[row], MENU_LEFT - 8, MENU_ROW_H};
 }
 
