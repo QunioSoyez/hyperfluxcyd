@@ -1,29 +1,16 @@
 #include "art.h"
 
-#include <cctype>
-
 namespace {
 
 constexpr const char* PLACEHOLDER_HASH = "2a96cbd8b46e442fc41c2b86b821562f";
 constexpr int SCREEN_W = 320, SCREEN_H = 240;
 constexpr int MAX_SIDE = 320;  // wider than 320 can't fit; taller than 240 is cropped top/bottom
 
-bool endsWithNoCase(const std::string& s, const char* suffix) {
-  const std::string suf(suffix);
-  if (s.size() < suf.size()) return false;
-  for (size_t i = 0; i < suf.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(s[s.size() - suf.size() + i])) != suf[i]) return false;
-  }
-  return true;
-}
-
 }  // namespace
 
 bool artUsable(const std::string& url) {
   if (url.empty()) return false;
-  if (url.find(PLACEHOLDER_HASH) != std::string::npos) return false;
-  const std::string path = url.substr(0, url.find('?'));
-  return !endsWithNoCase(path, ".png");
+  return url.find(PLACEHOLDER_HASH) == std::string::npos;
 }
 
 ArtLayout layoutArt(int jpgW, int jpgH) {

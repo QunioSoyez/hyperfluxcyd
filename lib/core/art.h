@@ -4,8 +4,8 @@
 
 // Album-art rules, layout and pixel darkening. Pure logic, unit-tested on the PC.
 
-// False when the URL can't be drawn: empty, a PNG (TJpg_Decoder is JPEG-only), or
-// Last.fm's grey-star placeholder image.
+// False when there's no art worth showing: an empty URL or Last.fm's grey-star placeholder.
+// (Any real image is fine, PNG included: the art-converter Worker turns it into a baseline JPEG.)
 bool artUsable(const std::string& url);
 
 // Where a JPEG goes on the 320x240 screen. scale is the TJpg_Decoder scale (1, 2, 4 or 8):
