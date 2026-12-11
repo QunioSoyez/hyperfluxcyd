@@ -1,5 +1,6 @@
 // HyperFlux CYD - app state machine: main sequencer screen, menu and confirm dialog.
-// Beats and settings auto-save to flash 3 s after the last change. Splash and idle come in Task 11.
+// Beats and settings auto-save to flash 3 s after the last change. Logo splash at boot; after 2 min
+// stopped with no touch the backlight dims and the logo bounces until the next tap (that tap only wakes).
 #include <Arduino.h>
 
 #include "audio.h"
@@ -20,7 +21,7 @@ namespace {
 
 constexpr uint32_t PAGE_PIN_MS = 4000;  // a page tapped while playing stays put this long after the last touch
 
-enum class State { Main, Menu, Confirm };
+enum class State { Main, Menu, Confirm, Idle };
 enum class Pending { Replace, Clear };
 
 SaveData save;
@@ -220,6 +221,37 @@ void confirmDown(const MenuHit& hit) {
   }
 }
 
+// ---------- idle ----------
+
+uint32_t lastIdleFrameMs = 0;
+
+void enterIdle(uint32_t now) {
+  state = State::Idle;
+  displayBacklight(BACKLIGHT_DIM);
+  displayIdleStart();
+  lastIdleFrameMs = now;
+  Serial.println("idle");
+}
+
+// Wakes to the main screen, whatever screen idle started from.
+void wake() {
+  displayIdleStop();
+  displayBacklight(BACKLIGHT_FULL);
+  enterMain();
+  Serial.println("wake");
+}
+
+void updateIdle(uint32_t now) {
+  if (state == State::Idle) {
+    if (now - lastIdleFrameMs >= IDLE_FRAME_MS) {
+      lastIdleFrameMs = now;
+      displayIdleFrame();
+    }
+  } else if (!playing && !press.held() && now - lastTouchMs >= IDLE_MS) {
+    enterIdle(now);
+  }
+}
+
 // ---------- touch ----------
 
 void handleTouch(uint32_t now) {
@@ -241,6 +273,9 @@ void handleTouch(uint32_t now) {
       case State::Confirm:
         confirmDown(hitMenu(press.downAt(), true));
         break;
+      case State::Idle:
+        wake();  // this press only wakes: downHit stays None, so its release does nothing
+        break;
     }
   }
   const bool bpmHeld = state == State::Main && press.held() &&
@@ -260,11 +295,15 @@ void setup() {
   ledBegin();
   ledEnable(save.settings.led);
   displayBegin(save.settings.flipped);
+  displaySplash();
+  const uint32_t splashStart = millis();
   touchBegin();
   audioBegin();
   audioSetVolume(save.settings.volume);
   audioSetBeat(beat());
+  while (millis() - splashStart < SPLASH_MS) delay(10);
   enterMain();
+  lastTouchMs = millis();
   Serial.printf("HyperFlux: beat %d, volume %u, LED %s, %s\n", save.settings.currentSlot + 1, save.settings.volume,
                 save.settings.led ? "on" : "off", save.settings.flipped ? "flipped" : "normal");
 }
@@ -273,6 +312,7 @@ void loop() {
   const uint32_t now = millis();
   handleTouch(now);
   followPlayhead(now);
+  updateIdle(now);
   const uint8_t hits = audioTakeHits();
   if (hits) ledFlash(hits, now);
   ledUpdate(now);

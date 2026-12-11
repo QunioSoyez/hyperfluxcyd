@@ -5,6 +5,7 @@
 
 #include "assets/font_bold.h"
 #include "assets/logo_card.h"
+#include "board.h"
 #include "bouncer.h"
 
 namespace {
@@ -26,6 +27,7 @@ constexpr int LOGO = 104, BORDER = 3, CARD = LOGO + 2 * BORDER, CARD_RADIUS = 13
 constexpr int STEP = 2;                 // px per frame per axis; the sprite's black margin = STEP
 constexpr int SPRITE = CARD + 2 * STEP;
 constexpr uint32_t FLASH_MS = 300, FLASH_BLINK_MS = 60;  // corner hit: border blinks white
+constexpr int BL_CHANNEL = 0;  // LEDC channel 0 shares a timer with the LED's channel 1: keep the same 5 kHz / 8-bit
 
 Bouncer* bouncer = nullptr;
 int colorIdx = 0;
@@ -39,6 +41,24 @@ void displayBegin(bool flipped) {
   tft.setRotation(flipped ? 3 : 1);
   tft.setSwapBytes(true);  // asset arrays are plain RGB565
   tft.fillScreen(TFT_BLACK);
+  ledcSetup(BL_CHANNEL, 5000, 8);  // takes GPIO 21 over from TFT_eSPI's plain digitalWrite
+  ledcAttachPin(PIN_BL, BL_CHANNEL);
+  displayBacklight(BACKLIGHT_FULL);
+}
+
+void displayBacklight(uint8_t level) { ledcWrite(BL_CHANNEL, level); }
+
+// Logo card (same look as the idle card, pink border) above the app name.
+void displaySplash() {
+  tft.fillScreen(TFT_BLACK);
+  const int x = (320 - CARD) / 2, y = 40;
+  tft.fillRoundRect(x, y, CARD, CARD, CARD_RADIUS, PINK);
+  tft.pushImage(x + BORDER, y + BORDER, LOGO, LOGO, LOGO_CARD);
+  tft.setTextDatum(MC_DATUM);
+  tft.loadFont(FONT_BOLD);
+  tft.setTextColor(PINK, TFT_BLACK);
+  tft.drawString("HyperFlux", 160, y + CARD + 30);
+  tft.unloadFont();
 }
 
 void displaySetFlipped(bool flipped) {

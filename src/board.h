@@ -21,5 +21,12 @@ constexpr int PIN_LDR = 34;      // light sensor
 
 constexpr uint32_t SAMPLE_RATE = 22050;  // audio engine rate (fallback 16000)
 
+// Splash, idle and backlight.
+constexpr uint32_t SPLASH_MS = 2000;       // logo splash at boot
+constexpr uint32_t IDLE_MS = 120000;       // stopped with no touch this long -> idle screen
+constexpr uint32_t IDLE_FRAME_MS = 33;     // bouncing logo frame time (~30 fps)
+constexpr uint8_t BACKLIGHT_FULL = 255;
+constexpr uint8_t BACKLIGHT_DIM = 40;      // idle brightness
+
 // Raw XPT2046 range measured on the board, library default rotation.
 constexpr TouchCal TOUCH_CAL = {139, 3744, 291, 3891, false, false, false};
