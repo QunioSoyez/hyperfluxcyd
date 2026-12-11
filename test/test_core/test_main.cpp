@@ -3,6 +3,9 @@
 #include "bouncer.h"
 #include "gesture.h"
 #include "hold_detector.h"
+#include "pattern.h"
+#include "presets.h"
+#include "seq_clock.h"
 
 void setUp() {}
 void tearDown() {}
@@ -117,6 +120,203 @@ void test_bounce_stays_inside() {
   }
 }
 
+// ---------- beat pattern ----------
+
+void test_beat_toggle() {
+  Beat b = emptyBeat();
+  toggleStep(b, 2, 9);
+  TEST_ASSERT_TRUE(stepOn(b, 2, 9));
+  TEST_ASSERT_EQUAL_HEX16(1u << 9, b.steps[2]);
+  TEST_ASSERT_EQUAL_HEX16(0, b.steps[0]);
+  TEST_ASSERT_EQUAL_HEX16(0, b.steps[1]);
+  TEST_ASSERT_EQUAL_HEX16(0, b.steps[3]);
+  toggleStep(b, 2, 9);
+  TEST_ASSERT_FALSE(stepOn(b, 2, 9));
+  TEST_ASSERT_EQUAL_HEX16(0, b.steps[2]);
+}
+
+void test_beat_mute() {
+  Beat b = emptyBeat();
+  TEST_ASSERT_FALSE(isMuted(b, 1));
+  toggleMute(b, 1);
+  TEST_ASSERT_TRUE(isMuted(b, 1));
+  TEST_ASSERT_FALSE(isMuted(b, 0));
+  TEST_ASSERT_FALSE(isMuted(b, 2));
+  toggleMute(b, 1);
+  TEST_ASSERT_FALSE(isMuted(b, 1));
+}
+
+void test_clear_keeps_settings() {
+  Beat b = emptyBeat();
+  b.bpm = 140;
+  b.swing = Swing::Heavy;
+  b.sound[3] = 1;
+  toggleMute(b, 0);
+  toggleStep(b, 0, 0);
+  toggleStep(b, 3, 15);
+  TEST_ASSERT_FALSE(isEmpty(b));
+  clearSteps(b);
+  TEST_ASSERT_TRUE(isEmpty(b));
+  TEST_ASSERT_EQUAL_UINT16(140, b.bpm);
+  TEST_ASSERT_TRUE(b.swing == Swing::Heavy);
+  TEST_ASSERT_EQUAL_UINT8(1, b.sound[3]);
+  TEST_ASSERT_TRUE(isMuted(b, 0));
+}
+
+void test_empty_beat_defaults() {
+  const Beat b = emptyBeat();
+  TEST_ASSERT_TRUE(isEmpty(b));
+  TEST_ASSERT_EQUAL_UINT16(BPM_DEFAULT, b.bpm);
+  TEST_ASSERT_TRUE(b.swing == Swing::Off);
+  TEST_ASSERT_EQUAL_UINT8(0, b.mutedMask);
+  for (int r = 0; r < ROWS; ++r) TEST_ASSERT_EQUAL_UINT8(0, b.sound[r]);
+}
+
+void test_clamp_bpm() {
+  TEST_ASSERT_EQUAL_UINT16(60, clampBpm(59));
+  TEST_ASSERT_EQUAL_UINT16(180, clampBpm(181));
+  TEST_ASSERT_EQUAL_UINT16(120, clampBpm(120));
+  TEST_ASSERT_EQUAL_UINT16(60, clampBpm(-5));
+  TEST_ASSERT_EQUAL_UINT16(180, clampBpm(100000));
+}
+
+void test_page_mapping() {
+  TEST_ASSERT_EQUAL_INT(0, stepFor(0, 0));
+  TEST_ASSERT_EQUAL_INT(7, stepFor(0, 7));
+  TEST_ASSERT_EQUAL_INT(8, stepFor(1, 0));
+  TEST_ASSERT_EQUAL_INT(15, stepFor(1, 7));
+  TEST_ASSERT_EQUAL_INT(0, pageOf(0));
+  TEST_ASSERT_EQUAL_INT(0, pageOf(7));
+  TEST_ASSERT_EQUAL_INT(1, pageOf(8));
+  TEST_ASSERT_EQUAL_INT(1, pageOf(15));
+}
+
+void test_presets_valid() {
+  const char* names[] = {"Hip-Hop", "House", "Trap", "Rock"};
+  TEST_ASSERT_EQUAL_INT(4, PRESET_COUNT);
+  for (int i = 0; i < PRESET_COUNT; ++i) {
+    TEST_ASSERT_EQUAL_STRING(names[i], presetName(i));
+    const Beat b = presetBeat(i);
+    TEST_ASSERT_FALSE(isEmpty(b));
+    TEST_ASSERT_TRUE(b.bpm >= BPM_MIN && b.bpm <= BPM_MAX);
+    TEST_ASSERT_NOT_EQUAL(0, b.steps[0]);  // kick row
+    TEST_ASSERT_EQUAL_UINT8(0, b.mutedMask);
+    for (int r = 0; r < ROWS; ++r) TEST_ASSERT_TRUE(b.sound[r] < SOUND_ALTS);
+  }
+}
+
+// ---------- sequencer clock ----------
+
+// Ticks until a step starts; returns the sample index (0 = first tick) or -1 if none by maxSamples.
+static long ticksUntilStep(SeqClock& c, int wantStep, long& sample, long maxSamples) {
+  for (; sample < maxSamples; ++sample) {
+    if (c.tick() == wantStep) return sample++;
+  }
+  return -1;
+}
+
+void test_clock_first_step_immediate() {
+  SeqClock c(22050);
+  c.setTempo(120, Swing::Off);
+  c.start();
+  TEST_ASSERT_TRUE(c.running());
+  TEST_ASSERT_EQUAL_INT(0, c.tick());
+  TEST_ASSERT_EQUAL_INT(-1, c.tick());
+}
+
+void test_clock_off_timing() {
+  SeqClock c(22050);
+  c.setTempo(120, Swing::Off);
+  c.start();
+  long s = 0;
+  TEST_ASSERT_EQUAL(0, ticksUntilStep(c, 0, s, 10));
+  TEST_ASSERT_EQUAL(2757, ticksUntilStep(c, 1, s, 100000));
+  TEST_ASSERT_EQUAL(5513, ticksUntilStep(c, 2, s, 100000));
+  TEST_ASSERT_EQUAL(44100, ticksUntilStep(c, 0, s, 100000));
+}
+
+void test_clock_swing_light() {
+  SeqClock c(22050);
+  c.setTempo(120, Swing::Light);
+  c.start();
+  long s = 0;
+  ticksUntilStep(c, 0, s, 10);
+  TEST_ASSERT_EQUAL(3032, ticksUntilStep(c, 1, s, 100000));
+  TEST_ASSERT_EQUAL(5513, ticksUntilStep(c, 2, s, 100000));
+}
+
+void test_clock_swing_heavy() {
+  SeqClock c(22050);
+  c.setTempo(120, Swing::Heavy);
+  c.start();
+  long s = 0;
+  ticksUntilStep(c, 0, s, 10);
+  TEST_ASSERT_EQUAL(3418, ticksUntilStep(c, 1, s, 100000));
+  TEST_ASSERT_EQUAL(5513, ticksUntilStep(c, 2, s, 100000));
+}
+
+void test_clock_no_drift() {
+  SeqClock c(22050);
+  c.setTempo(120, Swing::Off);
+  c.start();
+  long s = 0;
+  ticksUntilStep(c, 0, s, 10);  // bar 1
+  long at = -1;
+  for (int bar = 2; bar <= 11; ++bar) at = ticksUntilStep(c, 0, s, 1000000);
+  TEST_ASSERT_EQUAL(441000, at);
+}
+
+void test_clock_bpm_change_no_skip() {
+  SeqClock c(22050);
+  c.setTempo(120, Swing::Off);
+  c.start();
+  int expect = 0, count = 0;
+  uint16_t bpm = 60;
+  int dir = 7;
+  for (long s = 0; s < 200000; ++s) {
+    if (s % 1000 == 0) {
+      c.setTempo(bpm, (s / 1000) % 3 == 0 ? Swing::Heavy : Swing::Off);
+      int next = bpm + dir;
+      if (next > 180 || next < 60) dir = -dir;
+      bpm = clampBpm(bpm + dir);
+    }
+    const int step = c.tick();
+    if (step >= 0) {
+      TEST_ASSERT_EQUAL_INT(expect, step);
+      expect = (expect + 1) % STEPS;
+      ++count;
+    }
+  }
+  TEST_ASSERT_TRUE(count > 50);
+}
+
+void test_clock_tempo_keeps_position() {
+  SeqClock c(22050);
+  c.setTempo(120, Swing::Off);
+  c.start();
+  long s = 0;
+  TEST_ASSERT_TRUE(ticksUntilStep(c, 5, s, 100000) > 0);
+  TEST_ASSERT_EQUAL_INT(5, c.currentStep());
+  c.setTempo(90, Swing::Off);
+  int next = -1;
+  for (int i = 0; i < 100000 && next < 0; ++i) next = c.tick();
+  TEST_ASSERT_EQUAL_INT(6, next);
+}
+
+void test_clock_stop_resets() {
+  SeqClock c(22050);
+  c.setTempo(120, Swing::Off);
+  c.start();
+  long s = 0;
+  ticksUntilStep(c, 3, s, 100000);
+  c.stop();
+  TEST_ASSERT_FALSE(c.running());
+  TEST_ASSERT_EQUAL_INT(0, c.currentStep());
+  for (int i = 0; i < 10000; ++i) TEST_ASSERT_EQUAL_INT(-1, c.tick());
+  c.start();
+  TEST_ASSERT_EQUAL_INT(0, c.tick());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_hold);
@@ -131,5 +331,20 @@ int main() {
   RUN_TEST(test_bounce_corner);
   RUN_TEST(test_bounce_wall);
   RUN_TEST(test_bounce_stays_inside);
+  RUN_TEST(test_beat_toggle);
+  RUN_TEST(test_beat_mute);
+  RUN_TEST(test_clear_keeps_settings);
+  RUN_TEST(test_empty_beat_defaults);
+  RUN_TEST(test_clamp_bpm);
+  RUN_TEST(test_page_mapping);
+  RUN_TEST(test_presets_valid);
+  RUN_TEST(test_clock_first_step_immediate);
+  RUN_TEST(test_clock_off_timing);
+  RUN_TEST(test_clock_swing_light);
+  RUN_TEST(test_clock_swing_heavy);
+  RUN_TEST(test_clock_no_drift);
+  RUN_TEST(test_clock_bpm_change_no_skip);
+  RUN_TEST(test_clock_tempo_keeps_position);
+  RUN_TEST(test_clock_stop_resets);
   return UNITY_END();
 }
