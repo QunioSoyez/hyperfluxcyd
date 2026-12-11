@@ -46,6 +46,8 @@ void displaySetFlipped(bool flipped) {
   tft.fillScreen(TFT_BLACK);
 }
 
+TFT_eSPI& displayTft() { return tft; }
+
 void displayCenterText(const char* text) {
   tft.fillScreen(TFT_BLACK);
   tft.setTextDatum(MC_DATUM);

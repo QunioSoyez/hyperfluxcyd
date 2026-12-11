@@ -1,85 +1,171 @@
-// TEMPORARY audio test (plan Task 8): plays the Hip-Hop preset on boot and prints each step with
-// millis(); touch points still print, to check touch works while audio runs (GPIO 25 is touch CLK).
-// Serial commands: v = cycle volume 0-3, b = cycle BPM 90/120/180, s = play/stop.
-// (The crosshair touch check from Task 1 is in git history: commit "chore: crosshair touch check".)
+// HyperFlux CYD - sequencer screen (plan Task 9). Menu, saving, LED and flip come in Task 10;
+// splash and idle in Task 11.
+// TEMPORARY serial command (Task 9 Step 2): p = load the next preset (switch beats mid-play).
 #include <Arduino.h>
 
 #include "audio.h"
 #include "board.h"
 #include "display.h"
 #include "gesture.h"
+#include "layout.h"
 #include "presets.h"
+#include "screen_main.h"
 #include "touch.h"
+#include "touch_press.h"
 
 namespace {
+
+constexpr uint32_t PAGE_PIN_MS = 4000;  // a page tapped while playing stays put this long after the last touch
+
 Beat beat;
-int lastStep = -1;
-uint32_t barStart = 0;
-bool wasPressed = false;
-uint8_t volume = 2;
-bool playing = true;
+int page = 0;
+bool playing = false;
+int shownStep = -1;  // step the playhead is drawn on, -1 = none
+bool pagePinned = false;
+uint32_t lastTouchMs = 0;
+int presetIdx = 0;
+
+PressTracker press;
+Repeater bpmRepeat;
+MainHit downHit{MainTarget::None, 0, 0};
+
+void showPage(int p) {
+  if (p == page) return;
+  page = p;
+  mainDrawPages(page);
+  mainDrawGrid(beat, page, shownStep);
+}
+
+void setPlaying(bool on) {
+  const int old = shownStep;
+  playing = on;
+  audioPlay(on);
+  pagePinned = false;
+  shownStep = -1;
+  mainDrawPlayButton(on);
+  if (old >= 0) mainDrawColumn(beat, old, false);
+  if (!on) showPage(0);  // stop = back to step 1
+  Serial.println(on ? "play" : "stop");
+}
+
+void changeBpm(int delta) {
+  const uint16_t bpm = clampBpm(beat.bpm + delta);
+  if (bpm == beat.bpm) return;
+  beat.bpm = bpm;
+  audioSetBeat(beat);
+  mainDrawBpm(bpm);
+}
+
+void redrawRow(int row) {
+  mainDrawRowLabel(beat, row);
+  for (int col = 0; col < PAGE_STEPS; ++col) {
+    const int step = stepFor(page, col);
+    mainDrawCell(beat, row, step, step == shownStep);
+  }
+}
+
+void onDown(const MainHit& hit) {
+  switch (hit.target) {
+    case MainTarget::Cell: {
+      const int step = stepFor(page, hit.col);
+      toggleStep(beat, hit.row, step);
+      audioSetBeat(beat);
+      mainDrawCell(beat, hit.row, step, step == shownStep);
+      Serial.printf("row %d step %2d %s\n", hit.row, step + 1, stepOn(beat, hit.row, step) ? "on" : "off");
+      break;
+    }
+    case MainTarget::Play:
+      setPlaying(!playing);
+      break;
+    case MainTarget::Page1:
+    case MainTarget::Page2:
+      showPage(hit.target == MainTarget::Page1 ? 0 : 1);
+      if (playing) pagePinned = true;
+      break;
+    case MainTarget::Menu:
+      Serial.println("menu (Task 10)");
+      break;
+    default:  // RowLabel acts on release; BPM +/- go through the Repeater
+      break;
+  }
+}
+
+void onUp(const MainHit& hit) {
+  if (hit.target == MainTarget::RowLabel) {  // mute on release (a future hold-to-swap won't also mute)
+    toggleMute(beat, hit.row);
+    audioSetBeat(beat);
+    redrawRow(hit.row);
+    Serial.printf("row %d %s\n", hit.row, isMuted(beat, hit.row) ? "muted" : "unmuted");
+  }
+}
+
+void handleTouch(uint32_t now) {
+  int rawX = 0, rawY = 0;
+  const bool pressed = touchRead(rawX, rawY);
+  const Point p = pressed ? mapTouch(rawX, rawY, false, TOUCH_CAL) : Point{};
+  if (pressed) lastTouchMs = now;
+  const PressEvent ev = press.update(pressed, p, now);
+  if (ev == PressEvent::Down) {
+    downHit = hitMain(press.downAt());
+    onDown(downHit);
+  }
+  const bool bpmHeld =
+      press.held() && (downHit.target == MainTarget::BpmDown || downHit.target == MainTarget::BpmUp);
+  if (bpmRepeat.update(bpmHeld, now)) changeBpm(downHit.target == MainTarget::BpmUp ? 1 : -1);
+  if (ev == PressEvent::Up) {
+    onUp(downHit);
+    downHit = MainHit{MainTarget::None, 0, 0};
+  }
+}
+
+void followPlayhead(uint32_t now) {
+  if (!playing) return;
+  if (pagePinned && now - lastTouchMs >= PAGE_PIN_MS) pagePinned = false;
+  const int step = audioCurrentStep();
+  if (step != shownStep) {
+    const int old = shownStep;
+    shownStep = step;
+    if (old >= 0) mainDrawColumn(beat, old, false);  // no-op if that step isn't on the shown page
+    mainDrawColumn(beat, step, true);
+  }
+  if (!pagePinned && pageOf(step) != page) showPage(pageOf(step));
+}
+
+void handleSerial() {
+  if (!Serial.available()) return;
+  if (Serial.read() != 'p') return;
+  presetIdx = (presetIdx + 1) % PRESET_COUNT;
+  beat = presetBeat(presetIdx);
+  audioSetBeat(beat);
+  mainDrawBpm(beat.bpm);
+  for (int row = 0; row < ROWS; ++row) mainDrawRowLabel(beat, row);
+  mainDrawGrid(beat, page, shownStep);
+  Serial.printf("preset %s (%u BPM) at step %d\n", presetName(presetIdx), beat.bpm, audioCurrentStep() + 1);
+}
+
 }  // namespace
 
 void setup() {
   Serial.begin(115200);
-  for (int pin : {PIN_LED_R, PIN_LED_G, PIN_LED_B}) {  // active LOW: HIGH = off
+  for (int pin : {PIN_LED_R, PIN_LED_G, PIN_LED_B}) {  // active LOW: HIGH = off (LED glow is Task 10)
     pinMode(pin, OUTPUT);
     digitalWrite(pin, HIGH);
   }
   displayBegin(false);
-  displayCenterText("HyperFlux audio test");
   touchBegin();
-  beat = presetBeat(0);
-  beat.bpm = 120;  // 120 BPM: one bar = 2000 ms, easy to check
+  beat = presetBeat(presetIdx);
   audioBegin();
-  audioSetVolume(volume);
+  audioSetVolume(2);
   audioSetBeat(beat);
-  audioPlay(true);
-  Serial.println("audio test: Hip-Hop at 120 BPM. Serial: v=volume b=bpm s=play/stop");
+  mainDrawAll(beat, page, -1, false);
+  Serial.println("HyperFlux Task 9: sequencer screen. Serial: p = next preset");
 }
 
 void loop() {
   const uint32_t now = millis();
-  const int step = audioCurrentStep();
-  if (audioPlaying() && step != lastStep) {
-    if (step == 0) {
-      if (barStart) Serial.printf("--- bar took %lu ms\n", (unsigned long)(now - barStart));
-      barStart = now;
-    }
-    Serial.printf("step %2d  t=%lu\n", step, (unsigned long)now);
-    lastStep = step;
-  }
+  handleTouch(now);
+  followPlayhead(now);
   audioTakeHits();  // LED comes in Task 10; just keep the mask from piling up
-
-  int rawX = 0, rawY = 0;
-  const bool pressed = touchRead(rawX, rawY);
-  if (pressed && !wasPressed) {
-    const Point p = mapTouch(rawX, rawY, false, TOUCH_CAL);
-    Serial.printf("touch %3d,%3d (raw %4d,%4d)\n", p.x, p.y, rawX, rawY);
-  }
-  wasPressed = pressed;
-
-  if (Serial.available()) {
-    switch (Serial.read()) {
-      case 'v':
-        volume = (volume + 1) % 4;
-        audioSetVolume(volume);
-        Serial.printf("volume %u\n", volume);
-        break;
-      case 'b':
-        beat.bpm = beat.bpm == 90 ? 120 : beat.bpm == 120 ? 180 : 90;
-        audioSetBeat(beat);
-        barStart = 0;
-        Serial.printf("bpm %u (bar should take %lu ms)\n", beat.bpm, 240000UL / beat.bpm);
-        break;
-      case 's':
-        playing = !playing;
-        audioPlay(playing);
-        lastStep = -1;
-        barStart = 0;
-        Serial.println(playing ? "play" : "stop");
-        break;
-    }
-  }
+  handleSerial();
   delay(2);
 }
