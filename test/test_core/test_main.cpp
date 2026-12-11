@@ -1,11 +1,18 @@
 #include <unity.h>
 
+#include <cstring>
+#include <vector>
+
 #include "bouncer.h"
 #include "gesture.h"
 #include "hold_detector.h"
+#include "layout.h"
+#include "mixer.h"
 #include "pattern.h"
 #include "presets.h"
+#include "save_codec.h"
 #include "seq_clock.h"
+#include "touch_press.h"
 
 void setUp() {}
 void tearDown() {}
@@ -317,6 +324,356 @@ void test_clock_stop_resets() {
   TEST_ASSERT_EQUAL_INT(0, c.tick());
 }
 
+// ---------- mixer ----------
+
+static const int8_t SHORT3[] = {10, 20, 30};
+static const int8_t MAXS[] = {127, 127};
+static const int8_t MINS[] = {-128, -128};
+
+void test_mixer_silent() {
+  Mixer m;
+  m.setVolume(3);
+  for (int i = 0; i < 10; ++i) TEST_ASSERT_EQUAL_INT16(0, m.next());
+}
+
+void test_mixer_plays_then_stops() {
+  Mixer m;
+  m.setVolume(3);
+  m.trigger(0, Sample{SHORT3, 3});
+  TEST_ASSERT_EQUAL_INT16(2560, m.next());
+  TEST_ASSERT_EQUAL_INT16(5120, m.next());
+  TEST_ASSERT_EQUAL_INT16(7680, m.next());
+  TEST_ASSERT_EQUAL_INT16(0, m.next());
+  TEST_ASSERT_EQUAL_INT16(0, m.next());
+}
+
+void test_mixer_sums_voices() {
+  Mixer m;
+  m.setVolume(3);
+  m.trigger(0, Sample{SHORT3, 3});
+  m.trigger(2, Sample{SHORT3, 3});
+  TEST_ASSERT_EQUAL_INT16(5120, m.next());
+  TEST_ASSERT_EQUAL_INT16(10240, m.next());
+}
+
+void test_mixer_clips() {
+  Mixer m;
+  m.setVolume(3);
+  for (int v = 0; v < 4; ++v) m.trigger(v, Sample{MAXS, 2});
+  TEST_ASSERT_EQUAL_INT16(32767, m.next());
+  for (int v = 0; v < 4; ++v) m.trigger(v, Sample{MINS, 2});
+  TEST_ASSERT_EQUAL_INT16(-32768, m.next());
+}
+
+void test_mixer_volume_levels() {
+  Mixer m;
+  m.trigger(0, Sample{SHORT3, 3});
+  m.setVolume(0);
+  TEST_ASSERT_EQUAL_INT16(0, m.next());  // mute
+  m.setVolume(1);
+  TEST_ASSERT_EQUAL_INT16(20 * 96, m.next());
+  m.setVolume(2);
+  TEST_ASSERT_EQUAL_INT16(30 * 160, m.next());
+  m.setVolume(9);  // out of range -> clamped to 3
+  m.trigger(0, Sample{SHORT3, 3});
+  TEST_ASSERT_EQUAL_INT16(2560, m.next());
+}
+
+void test_mixer_retrigger_restarts() {
+  Mixer m;
+  m.setVolume(3);
+  m.trigger(1, Sample{SHORT3, 3});
+  m.next();
+  m.next();
+  m.trigger(1, Sample{SHORT3, 3});
+  TEST_ASSERT_EQUAL_INT16(2560, m.next());  // back at sample 0, not summed with the old one
+  m.trigger(1, Sample{nullptr, 0});         // empty sample = silence
+  TEST_ASSERT_EQUAL_INT16(0, m.next());
+  m.trigger(7, Sample{SHORT3, 3});          // bad voice index is ignored
+  TEST_ASSERT_EQUAL_INT16(0, m.next());
+}
+
+// ---------- save codec ----------
+
+void test_save_defaults() {
+  const SaveData d = defaultSave();
+  const Beat hiphop = presetBeat(0);
+  TEST_ASSERT_EQUAL_MEMORY(hiphop.steps, d.slots[0].steps, sizeof(hiphop.steps));
+  TEST_ASSERT_EQUAL_UINT16(hiphop.bpm, d.slots[0].bpm);
+  TEST_ASSERT_TRUE(isEmpty(d.slots[1]));
+  TEST_ASSERT_TRUE(isEmpty(d.slots[2]));
+  TEST_ASSERT_EQUAL_UINT8(0, d.settings.currentSlot);
+  TEST_ASSERT_EQUAL_UINT8(2, d.settings.volume);
+  TEST_ASSERT_TRUE(d.settings.led);
+  TEST_ASSERT_FALSE(d.settings.flipped);
+}
+
+static SaveData sampleSave() {
+  SaveData d = defaultSave();
+  d.slots[1] = presetBeat(2);
+  toggleMute(d.slots[1], 3);
+  d.slots[1].sound[0] = 1;
+  d.slots[2] = emptyBeat();
+  toggleStep(d.slots[2], 3, 15);
+  d.slots[2].bpm = 177;
+  d.slots[2].swing = Swing::Heavy;
+  d.settings = Settings{2, 3, false, true};
+  return d;
+}
+
+static void assertBeatEq(const Beat& a, const Beat& b) {
+  TEST_ASSERT_EQUAL_MEMORY(a.steps, b.steps, sizeof(a.steps));
+  TEST_ASSERT_EQUAL_UINT8(a.mutedMask, b.mutedMask);
+  TEST_ASSERT_EQUAL_MEMORY(a.sound, b.sound, sizeof(a.sound));
+  TEST_ASSERT_EQUAL_UINT16(a.bpm, b.bpm);
+  TEST_ASSERT_TRUE(a.swing == b.swing);
+}
+
+void test_save_round_trip() {
+  const SaveData in = sampleSave();
+  uint8_t buf[SAVE_BYTES];
+  TEST_ASSERT_EQUAL(SAVE_BYTES, packSave(in, buf, sizeof(buf)));
+  TEST_ASSERT_EQUAL_UINT8(SAVE_VERSION, buf[0]);
+  SaveData out{};
+  TEST_ASSERT_TRUE(unpackSave(buf, SAVE_BYTES, out));
+  for (int i = 0; i < SLOTS; ++i) assertBeatEq(in.slots[i], out.slots[i]);
+  TEST_ASSERT_EQUAL_UINT8(2, out.settings.currentSlot);
+  TEST_ASSERT_EQUAL_UINT8(3, out.settings.volume);
+  TEST_ASSERT_FALSE(out.settings.led);
+  TEST_ASSERT_TRUE(out.settings.flipped);
+}
+
+void test_pack_cap_too_small() {
+  uint8_t buf[SAVE_BYTES];
+  TEST_ASSERT_EQUAL(0, packSave(defaultSave(), buf, SAVE_BYTES - 1));
+}
+
+void test_unpack_rejects_bad_version() {
+  uint8_t buf[SAVE_BYTES];
+  packSave(sampleSave(), buf, sizeof(buf));
+  buf[0] = SAVE_VERSION + 1;
+  SaveData out = defaultSave();
+  TEST_ASSERT_FALSE(unpackSave(buf, SAVE_BYTES, out));
+  buf[0] = 0;
+  TEST_ASSERT_FALSE(unpackSave(buf, SAVE_BYTES, out));
+}
+
+void test_unpack_rejects_short() {
+  uint8_t buf[SAVE_BYTES];
+  packSave(sampleSave(), buf, sizeof(buf));
+  SaveData out = defaultSave();
+  TEST_ASSERT_FALSE(unpackSave(buf, SAVE_BYTES - 1, out));
+  TEST_ASSERT_FALSE(unpackSave(buf, 0, out));
+  TEST_ASSERT_FALSE(unpackSave(nullptr, SAVE_BYTES, out));
+}
+
+void test_unpack_clamps_values() {
+  uint8_t buf[SAVE_BYTES];
+  memset(buf, 0xFF, sizeof(buf));  // every field garbage: BPM 65535, swing 255, sound 255, ...
+  buf[0] = SAVE_VERSION;
+  SaveData out{};
+  TEST_ASSERT_TRUE(unpackSave(buf, SAVE_BYTES, out));
+  for (int i = 0; i < SLOTS; ++i) {
+    TEST_ASSERT_EQUAL_UINT16(180, out.slots[i].bpm);
+    TEST_ASSERT_TRUE(out.slots[i].swing == Swing::Off);
+    TEST_ASSERT_EQUAL_UINT8(0x0F, out.slots[i].mutedMask);
+    for (int r = 0; r < ROWS; ++r) TEST_ASSERT_EQUAL_UINT8(0, out.slots[i].sound[r]);
+  }
+  TEST_ASSERT_EQUAL_UINT8(0, out.settings.currentSlot);
+  TEST_ASSERT_EQUAL_UINT8(2, out.settings.volume);
+
+  // The plan's case: BPM 999, slot 7, volume 9 -> 180, 0, 2. BPM 10 -> 60.
+  SaveData d = sampleSave();
+  d.slots[0].bpm = 999;
+  d.slots[1].bpm = 10;
+  d.settings.currentSlot = 7;
+  d.settings.volume = 9;
+  packSave(d, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(unpackSave(buf, SAVE_BYTES, out));
+  TEST_ASSERT_EQUAL_UINT16(180, out.slots[0].bpm);
+  TEST_ASSERT_EQUAL_UINT16(60, out.slots[1].bpm);
+  TEST_ASSERT_EQUAL_UINT8(0, out.settings.currentSlot);
+  TEST_ASSERT_EQUAL_UINT8(2, out.settings.volume);
+}
+
+void test_debounce_waits_for_last_change() {
+  SaveDebouncer d(3000);
+  TEST_ASSERT_FALSE(d.due(0));
+  d.markDirty(1000);
+  TEST_ASSERT_FALSE(d.due(3000));
+  d.markDirty(3500);  // another edit pushes the save back
+  TEST_ASSERT_FALSE(d.due(4000));
+  TEST_ASSERT_FALSE(d.due(6499));
+  TEST_ASSERT_TRUE(d.due(6500));
+}
+
+void test_debounce_fires_once() {
+  SaveDebouncer d(3000);
+  d.markDirty(0);
+  TEST_ASSERT_TRUE(d.due(3000));
+  TEST_ASSERT_FALSE(d.due(3001));
+  TEST_ASSERT_FALSE(d.due(100000));
+}
+
+void test_debounce_rollover() {
+  SaveDebouncer d(3000);
+  d.markDirty(0xFFFFFC00u);               // 1024 ms before millis() wraps
+  TEST_ASSERT_FALSE(d.due(0xFFFFFFFFu));  // 1023 ms later
+  TEST_ASSERT_FALSE(d.due(0x00000700u));  // 2816 ms later (after the wrap)
+  TEST_ASSERT_TRUE(d.due(0x00000800u));   // 3072 ms later
+}
+
+// ---------- touch presses ----------
+
+static const Point TP{100, 100};
+
+void test_press_down_once() {
+  PressTracker t(100);
+  TEST_ASSERT_TRUE(t.update(true, TP, 0) == PressEvent::Down);
+  TEST_ASSERT_EQUAL_INT(100, t.downAt().x);
+  for (uint32_t ms = 5; ms <= 500; ms += 5) TEST_ASSERT_TRUE(t.update(true, Point{110, 90}, ms) == PressEvent::None);
+  TEST_ASSERT_TRUE(t.held());
+  TEST_ASSERT_EQUAL_INT(100, t.downAt().x);  // where the press started
+  TEST_ASSERT_TRUE(t.update(false, TP, 550) == PressEvent::None);
+  TEST_ASSERT_TRUE(t.update(false, TP, 600) == PressEvent::Up);
+  TEST_ASSERT_FALSE(t.held());
+  TEST_ASSERT_TRUE(t.update(false, TP, 700) == PressEvent::None);
+}
+
+void test_press_bounce_single_down() {
+  PressTracker t(100);
+  int downs = 0, ups = 0;
+  auto feed = [&](bool pressed, uint32_t ms) {
+    const PressEvent e = t.update(pressed, TP, ms);
+    if (e == PressEvent::Down) ++downs;
+    if (e == PressEvent::Up) ++ups;
+  };
+  for (uint32_t ms = 0; ms < 50; ms += 5) feed(true, ms);
+  for (uint32_t ms = 50; ms < 80; ms += 5) feed(false, ms);  // contact drops 30 ms
+  for (uint32_t ms = 80; ms < 150; ms += 5) feed(true, ms);
+  TEST_ASSERT_EQUAL_INT(1, downs);
+  TEST_ASSERT_EQUAL_INT(0, ups);
+  for (uint32_t ms = 150; ms < 245; ms += 5) feed(false, ms);  // last contact 145: 99 ms gap
+  TEST_ASSERT_EQUAL_INT(0, ups);
+  feed(false, 245);  // 100 ms gap
+  TEST_ASSERT_EQUAL_INT(1, ups);
+  TEST_ASSERT_EQUAL_INT(1, downs);
+}
+
+void test_repeater_timing() {
+  Repeater r(400, 80);
+  std::vector<uint32_t> fired;
+  for (uint32_t ms = 0; ms <= 600; ++ms)
+    if (r.update(true, ms)) fired.push_back(ms);
+  TEST_ASSERT_EQUAL(4, fired.size());
+  TEST_ASSERT_EQUAL_UINT32(0, fired[0]);
+  TEST_ASSERT_EQUAL_UINT32(400, fired[1]);
+  TEST_ASSERT_EQUAL_UINT32(480, fired[2]);
+  TEST_ASSERT_EQUAL_UINT32(560, fired[3]);
+  TEST_ASSERT_FALSE(r.update(false, 640));  // released: stops
+  TEST_ASSERT_FALSE(r.update(false, 720));
+  TEST_ASSERT_TRUE(r.update(true, 800));    // a new press fires at once
+  TEST_ASSERT_FALSE(r.update(true, 1199));
+  TEST_ASSERT_TRUE(r.update(true, 1200));
+}
+
+// ---------- screen layout ----------
+
+static Point center(const Rect& r) { return Point{r.x + r.w / 2, r.y + r.h / 2}; }
+
+void test_hit_cell_centers() {
+  for (int row = 0; row < ROWS; ++row)
+    for (int col = 0; col < PAGE_STEPS; ++col) {
+      const MainHit h = hitMain(center(cellRect(row, col)));
+      TEST_ASSERT_TRUE(h.target == MainTarget::Cell);
+      TEST_ASSERT_EQUAL_INT(row, h.row);
+      TEST_ASSERT_EQUAL_INT(col, h.col);
+    }
+  for (int row = 0; row < ROWS; ++row) {
+    const MainHit h = hitMain(center(rowLabelRect(row)));
+    TEST_ASSERT_TRUE(h.target == MainTarget::RowLabel);
+    TEST_ASSERT_EQUAL_INT(row, h.row);
+  }
+}
+
+void test_cells_inside_screen_and_big_enough() {
+  for (int row = 0; row < ROWS; ++row)
+    for (int col = 0; col < PAGE_STEPS; ++col) {
+      const Rect r = cellRect(row, col);
+      TEST_ASSERT_TRUE(r.x >= 36 && r.x + r.w <= 320);
+      TEST_ASSERT_TRUE(r.y >= 30 && r.y + r.h <= 240);
+      TEST_ASSERT_TRUE(r.w >= 30 && r.h >= 30);
+    }
+}
+
+void test_hit_gap_is_none() {
+  const Rect a = cellRect(0, 0), b = cellRect(0, 1), c = cellRect(1, 0), d = cellRect(0, 4), e = cellRect(0, 3);
+  TEST_ASSERT_TRUE(hitMain(Point{a.x + a.w, a.y + 10}).target == MainTarget::None);      // between cols 0 and 1
+  TEST_ASSERT_TRUE(b.x > a.x + a.w);
+  TEST_ASSERT_TRUE(hitMain(Point{a.x + 10, a.y + a.h}).target == MainTarget::None);      // between rows 0 and 1
+  TEST_ASSERT_TRUE(c.y > a.y + a.h);
+  TEST_ASSERT_TRUE(hitMain(Point{e.x + e.w + 2, e.y + 10}).target == MainTarget::None);  // wider beat gap
+  TEST_ASSERT_TRUE(d.x - (e.x + e.w) > b.x - (a.x + a.w));
+}
+
+void test_hit_edges() {
+  const Point pts[] = {{0, 0}, {319, 0}, {0, 239}, {319, 239}, {-5, -5}, {400, 400}, {160, 31}};
+  for (const Point& p : pts) {
+    const MainHit h = hitMain(p);
+    if (h.target == MainTarget::Cell) {
+      TEST_ASSERT_TRUE(h.row >= 0 && h.row < ROWS && h.col >= 0 && h.col < PAGE_STEPS);
+    }
+  }
+  TEST_ASSERT_TRUE(hitMain(Point{-5, -5}).target == MainTarget::None);
+  TEST_ASSERT_TRUE(hitMain(Point{400, 400}).target == MainTarget::None);
+  // Corner cells reach their outer edge pixels.
+  const Rect last = cellRect(ROWS - 1, PAGE_STEPS - 1);
+  const MainHit h = hitMain(Point{last.x + last.w - 1, last.y + last.h - 1});
+  TEST_ASSERT_TRUE(h.target == MainTarget::Cell);
+  TEST_ASSERT_EQUAL_INT(ROWS - 1, h.row);
+  TEST_ASSERT_EQUAL_INT(PAGE_STEPS - 1, h.col);
+}
+
+void test_hit_buttons() {
+  const MainTarget ts[] = {MainTarget::Play,  MainTarget::BpmDown, MainTarget::BpmUp,
+                           MainTarget::Page1, MainTarget::Page2,   MainTarget::Menu};
+  for (MainTarget t : ts) {
+    const Rect r = mainButtonRect(t);
+    TEST_ASSERT_TRUE(r.w >= 30 && r.h >= 24);
+    TEST_ASSERT_TRUE(hitMain(center(r)).target == t);
+  }
+}
+
+static void checkMenu(MenuTarget t, int index) {
+  const Rect r = menuButtonRect(t, index);
+  TEST_ASSERT_TRUE(r.h >= 34);
+  TEST_ASSERT_TRUE(r.x >= 0 && r.y >= 0 && r.x + r.w <= 320 && r.y + r.h <= 240);
+  const MenuHit h = hitMenu(center(r), false);
+  TEST_ASSERT_TRUE(h.target == t);
+  TEST_ASSERT_EQUAL_INT(index, h.index);
+}
+
+void test_menu_hits() {
+  checkMenu(MenuTarget::Back, 0);
+  for (int i = 0; i < 4; ++i) checkMenu(MenuTarget::Preset, i);
+  for (int i = 0; i < 3; ++i) checkMenu(MenuTarget::Slot, i);
+  for (int i = 0; i < 3; ++i) checkMenu(MenuTarget::Swing, i);
+  for (int i = 0; i < 4; ++i) checkMenu(MenuTarget::Volume, i);
+  checkMenu(MenuTarget::Led, 0);
+  checkMenu(MenuTarget::Flip, 0);
+  checkMenu(MenuTarget::Clear, 0);
+  TEST_ASSERT_TRUE(hitMenu(Point{-1, -1}, false).target == MenuTarget::None);
+  // With the confirm dialog open, only Yes / No respond.
+  const Rect yes = menuButtonRect(MenuTarget::ConfirmYes, 0), no = menuButtonRect(MenuTarget::ConfirmNo, 0);
+  TEST_ASSERT_TRUE(yes.h >= 34 && no.h >= 34);
+  TEST_ASSERT_TRUE(hitMenu(center(yes), true).target == MenuTarget::ConfirmYes);
+  TEST_ASSERT_TRUE(hitMenu(center(no), true).target == MenuTarget::ConfirmNo);
+  TEST_ASSERT_TRUE(hitMenu(center(menuButtonRect(MenuTarget::Back, 0)), true).target == MenuTarget::None);
+  TEST_ASSERT_TRUE(hitMenu(center(menuButtonRect(MenuTarget::Clear, 0)), true).target == MenuTarget::None);
+  // And without it, Yes / No don't exist.
+  TEST_ASSERT_TRUE(hitMenu(center(yes), false).target != MenuTarget::ConfirmYes);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_hold);
@@ -346,5 +703,29 @@ int main() {
   RUN_TEST(test_clock_bpm_change_no_skip);
   RUN_TEST(test_clock_tempo_keeps_position);
   RUN_TEST(test_clock_stop_resets);
+  RUN_TEST(test_mixer_silent);
+  RUN_TEST(test_mixer_plays_then_stops);
+  RUN_TEST(test_mixer_sums_voices);
+  RUN_TEST(test_mixer_clips);
+  RUN_TEST(test_mixer_volume_levels);
+  RUN_TEST(test_mixer_retrigger_restarts);
+  RUN_TEST(test_save_defaults);
+  RUN_TEST(test_save_round_trip);
+  RUN_TEST(test_pack_cap_too_small);
+  RUN_TEST(test_unpack_rejects_bad_version);
+  RUN_TEST(test_unpack_rejects_short);
+  RUN_TEST(test_unpack_clamps_values);
+  RUN_TEST(test_debounce_waits_for_last_change);
+  RUN_TEST(test_debounce_fires_once);
+  RUN_TEST(test_debounce_rollover);
+  RUN_TEST(test_press_down_once);
+  RUN_TEST(test_press_bounce_single_down);
+  RUN_TEST(test_repeater_timing);
+  RUN_TEST(test_hit_cell_centers);
+  RUN_TEST(test_cells_inside_screen_and_big_enough);
+  RUN_TEST(test_hit_gap_is_none);
+  RUN_TEST(test_hit_edges);
+  RUN_TEST(test_hit_buttons);
+  RUN_TEST(test_menu_hits);
   return UNITY_END();
 }
