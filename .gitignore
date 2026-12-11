@@ -1,0 +1,5 @@
+.pio/
+.vscode/
+secrets*.h
+.wrangler/
+node_modules/
