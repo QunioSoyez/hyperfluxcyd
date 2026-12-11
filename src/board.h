@@ -1,0 +1,25 @@
+#pragma once
+#include <cstdint>
+
+#include "gesture.h"
+
+// ESP32-2432S028R (CYD) pins and app constants. The TFT pins live in platformio.ini (TFT_eSPI flags).
+
+// Touch: XPT2046 on its own VSPI bus.
+constexpr int PIN_TOUCH_CLK = 25;  // also DAC channel 1 - never enable that DAC channel
+constexpr int PIN_TOUCH_MOSI = 32;
+constexpr int PIN_TOUCH_MISO = 39;
+constexpr int PIN_TOUCH_CS = 33;
+constexpr int PIN_TOUCH_IRQ = 36;
+
+constexpr int PIN_BL = 21;       // TFT backlight (LEDC PWM)
+constexpr int PIN_SPEAKER = 26;  // DAC channel 2, through the board's amp to the speaker connector
+constexpr int PIN_LED_R = 4;     // rear RGB LED, active LOW
+constexpr int PIN_LED_G = 16;
+constexpr int PIN_LED_B = 17;
+constexpr int PIN_LDR = 34;      // light sensor
+
+constexpr uint32_t SAMPLE_RATE = 22050;  // audio engine rate (fallback 16000)
+
+// Raw XPT2046 range measured on the board, library default rotation.
+constexpr TouchCal TOUCH_CAL = {139, 3744, 291, 3891, false, false, false};

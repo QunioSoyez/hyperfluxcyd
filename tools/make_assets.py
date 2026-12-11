@@ -3,8 +3,6 @@
 Reads  assets_src/hypergloss-logo.png (648x645, artwork inside a thin dark-grey frame)
 Writes src/assets/logo_card.h  LOGO_CARD[104*104]  logo on black, rounded corners (r=10).
                                 The firmware draws the 3 px border around it -> 110x110 card.
-       src/assets/bg_noart.h   BG_NOART[320*240]   dark pink vertical gradient + ~90x90 logo,
-                                centered in the area above the text panel (rows 0-159).
 Also writes assets_src/*-preview.png (1:1 and 3x) so you can eyeball the result.
 
 Run from the hyperflux-cyd code folder:  python tools/make_assets.py
@@ -20,11 +18,6 @@ OUT = ROOT / "src" / "assets"
 LOGO_CROP = (4, 6, 640, 642)   # artwork inside the frame (left, top, right, bottom), 636x636
 CARD = 104                     # logo size inside the 3 px border
 CARD_RADIUS = 10
-NOART_LOGO = 90
-NOART_RADIUS = 9
-PANEL_TOP = 160                # text panel starts here (must match display.cpp)
-GRAD_TOP = (90, 15, 60)
-GRAD_BOTTOM = (25, 5, 18)
 
 
 def rgb565(r, g, b):
@@ -74,20 +67,5 @@ def build_card():
     save_preview(card, "logo_card")
 
 
-def build_noart():
-    bg = Image.new("RGB", (320, 240))
-    d = ImageDraw.Draw(bg)
-    for y in range(240):
-        t = y / 239
-        d.line((0, y, 319, y), fill=tuple(round(a + (b - a) * t) for a, b in zip(GRAD_TOP, GRAD_BOTTOM)))
-    x = (320 - NOART_LOGO) // 2
-    y = (PANEL_TOP - NOART_LOGO) // 2
-    bg.paste(logo(NOART_LOGO), (x, y), rounded_mask(NOART_LOGO, NOART_RADIUS))
-    write_header("bg_noart.h", "BG_NOART", bg,
-                 f"No-art background: pink gradient, {NOART_LOGO}px logo at ({x},{y}).")
-    save_preview(bg, "bg_noart")
-
-
 if __name__ == "__main__":
     build_card()
-    build_noart()
