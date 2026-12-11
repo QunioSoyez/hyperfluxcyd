@@ -7,6 +7,7 @@
 #include "gesture.h"
 #include "hold_detector.h"
 #include "layout.h"
+#include "led_color.h"
 #include "mixer.h"
 #include "pattern.h"
 #include "presets.h"
@@ -674,6 +675,34 @@ void test_menu_hits() {
   TEST_ASSERT_TRUE(hitMenu(center(yes), false).target != MenuTarget::ConfirmYes);
 }
 
+// ---------- LED + row colors ----------
+
+void test_led_none() { TEST_ASSERT_EQUAL_HEX32(0, ledColorFor(0)); }
+
+void test_led_single_row() {
+  TEST_ASSERT_EQUAL_HEX32(0xD85A30, ledColorFor(1u << 0));
+  TEST_ASSERT_EQUAL_HEX32(0x1D9E75, ledColorFor(1u << 1));
+  TEST_ASSERT_EQUAL_HEX32(0xEF9F27, ledColorFor(1u << 2));
+  TEST_ASSERT_EQUAL_HEX32(0xD4537E, ledColorFor(1u << 3));
+  for (int r = 0; r < ROWS; ++r) TEST_ASSERT_EQUAL_HEX32(rowColorRgb(r), ledColorFor(1u << r));
+}
+
+void test_led_mix() {
+  // kick + snare: per-channel average of D85A30 and 1D9E75
+  const uint32_t want = (((0xD8 + 0x1D) / 2) << 16) | (((0x5A + 0x9E) / 2) << 8) | ((0x30 + 0x75) / 2);
+  TEST_ASSERT_EQUAL_HEX32(want, ledColorFor(0b0011));
+  TEST_ASSERT_EQUAL_HEX32(ledColorFor(0b1111), ledColorFor(0xFF));  // bits above the 4 rows ignored
+}
+
+void test_row_colors_distinct() {
+  for (int a = 0; a < ROWS; ++a)
+    for (int b = a + 1; b < ROWS; ++b) {
+      TEST_ASSERT_NOT_EQUAL(rowColorRgb(a), rowColorRgb(b));
+      TEST_ASSERT_NOT_EQUAL(rowColor565(a), rowColor565(b));
+    }
+  TEST_ASSERT_EQUAL_HEX16(((0xD8 & 0xF8) << 8) | ((0x5A & 0xFC) << 3) | (0x30 >> 3), rowColor565(0));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_hold);
@@ -727,5 +756,9 @@ int main() {
   RUN_TEST(test_hit_edges);
   RUN_TEST(test_hit_buttons);
   RUN_TEST(test_menu_hits);
+  RUN_TEST(test_led_none);
+  RUN_TEST(test_led_single_row);
+  RUN_TEST(test_led_mix);
+  RUN_TEST(test_row_colors_distinct);
   return UNITY_END();
 }
