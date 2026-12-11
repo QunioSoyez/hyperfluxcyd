@@ -55,6 +55,22 @@ void displayCenterText(const char* text) {
   tft.unloadFont();
 }
 
+void displayCrosshair(int x, int y, bool active) {
+  const uint16_t c = active ? TFT_WHITE : TFT_DARKGREY;
+  tft.drawFastHLine(x - 10, y, 21, c);
+  tft.drawFastVLine(x, y - 10, 21, c);
+  tft.drawCircle(x, y, 6, c);
+}
+
+void displayTapDot(int x, int y) { tft.fillCircle(x, y, 2, PINK); }
+
+void displayStatus(const char* text) {
+  tft.fillRect(40, 0, 240, 16, TFT_BLACK);  // between the top corner targets
+  tft.setTextDatum(TC_DATUM);
+  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+  tft.drawString(text, 160, 4, 2);  // built-in font 2
+}
+
 void displayIdleStart() {
   idle = true;
   tft.fillScreen(TFT_BLACK);
