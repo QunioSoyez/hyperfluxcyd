@@ -21,6 +21,7 @@ void menuDrawButtons(const SaveData& d) {
   ui::labelButton(menuButtonRect(MenuTarget::Led, 0), s.led ? "LED glow on" : "LED glow off", s.led);
   ui::labelButton(menuButtonRect(MenuTarget::Flip, 0), "Flip screen", false);
   ui::labelButton(menuButtonRect(MenuTarget::Clear, 0), "Clear beat", false);
+  ui::labelButton(menuButtonRect(MenuTarget::Export, 0), "Export to SD", false);
 }
 
 void menuDraw(const SaveData& d) {
@@ -31,6 +32,14 @@ void menuDraw(const SaveData& d) {
   const char* const names[] = {"Beats", "Swing", "Volume"};
   for (int i = 0; i < 3; ++i) ui::text(names[i], menuRowLabelRect(rows[i]), ui::DIM_TEXT, ui::BG, false, true);
   menuDrawButtons(d);
+}
+
+void menuDrawMessage(const char* msg) {
+  const Rect box = confirmBoxRect();
+  TFT_eSPI& t = displayTft();
+  t.fillRoundRect(box.x, box.y, box.w, box.h, 8, ui::BTN_FILL);
+  t.drawRoundRect(box.x, box.y, box.w, box.h, 8, ui::PINK);
+  ui::text(msg, Rect{box.x, box.y + box.h / 2 - 20, box.w, 40}, ui::WHITE, ui::BTN_FILL, false);
 }
 
 void menuDrawConfirm(const char* question) {

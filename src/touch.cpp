@@ -15,6 +15,10 @@ void touchBegin() {
   ts.begin(touchSpi);  // library's default rotation: the calibration was measured with it
 }
 
+void touchPause() { touchSpi.end(); }
+
+void touchResume() { touchSpi.begin(PIN_TOUCH_CLK, PIN_TOUCH_MISO, PIN_TOUCH_MOSI, PIN_TOUCH_CS); }
+
 bool touchRead(int& rawX, int& rawY) {
   if (!ts.touched()) return false;  // uses the library's pressure threshold
   const TS_Point p = ts.getPoint();

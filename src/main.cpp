@@ -13,6 +13,7 @@
 #include "save_codec.h"
 #include "screen_main.h"
 #include "screen_menu.h"
+#include "sd_export.h"
 #include "storage.h"
 #include "touch.h"
 #include "touch_press.h"
@@ -140,6 +141,32 @@ void followPlayhead(uint32_t now) {
 
 // ---------- menu ----------
 
+bool messageUp = false;  // SD export result box is showing over the menu
+uint32_t messageAt = 0;
+
+// Exports the beat on screen (current slot) to the SD card. Blocks for well under a second;
+// the audio task keeps the beat playing meanwhile.
+void exportBeat() {
+  menuDrawMessage("Saving to SD...");
+  char name[24];
+  const ExportResult r = sdExport(beat(), save.settings.currentSlot, name, sizeof(name));
+  char msg[40];
+  switch (r) {
+    case ExportResult::Ok: snprintf(msg, sizeof(msg), "Saved %s", name); break;
+    case ExportResult::NoCard: snprintf(msg, sizeof(msg), "No SD card"); break;
+    case ExportResult::TooMany: snprintf(msg, sizeof(msg), "Too many files in HyperFlux"); break;
+    default: snprintf(msg, sizeof(msg), "SD write failed"); break;
+  }
+  menuDrawMessage(msg);
+  messageUp = true;
+  messageAt = millis();
+}
+
+void closeMessage() {
+  messageUp = false;
+  if (state == State::Menu) menuDraw(save);
+}
+
 void loadPreset(int i) {
   beat() = presetBeat(i);
   changed();
@@ -160,6 +187,10 @@ void askConfirm(Pending what, int preset) {
 }
 
 void menuDown(const MenuHit& hit) {
+  if (messageUp) {  // a tap while the export message is up only closes it
+    closeMessage();
+    return;
+  }
   Settings& s = save.settings;
   switch (hit.target) {
     case MenuTarget::Back:
@@ -200,6 +231,9 @@ void menuDown(const MenuHit& hit) {
       break;
     case MenuTarget::Clear:
       if (!isEmpty(beat())) askConfirm(Pending::Clear, 0);
+      break;
+    case MenuTarget::Export:
+      exportBeat();
       break;
     default:
       break;
@@ -317,5 +351,7 @@ void loop() {
   if (hits) ledFlash(hits, now);
   ledUpdate(now);
   if (saver.due(now)) storageSave(save);
+  // millis(), not now: an export in handleTouch() set messageAt after now was read
+  if (messageUp && millis() - messageAt >= EXPORT_MSG_MS) closeMessage();
   delay(2);
 }

@@ -99,6 +99,7 @@ Rect menuButtonRect(MenuTarget t, int index) {
     case MenuTarget::Led: return Rect{4, 204, 100, 34};
     case MenuTarget::Flip: return Rect{110, 204, 100, 34};
     case MenuTarget::Clear: return Rect{216, 204, 100, 34};
+    case MenuTarget::Export: return Rect{116, 2, 124, 36};  // top bar, between the title and Back
     case MenuTarget::ConfirmYes: return Rect{70, 150, 80, 40};
     case MenuTarget::ConfirmNo: return Rect{170, 150, 80, 40};
     default: return EMPTY;
@@ -123,7 +124,8 @@ MenuHit hitMenu(Point p, bool confirmOpen) {
   for (MenuTarget t : multi)
     for (int i = 0; i < menuCount(t); ++i)
       if (contains(menuButtonRect(t, i), p)) return MenuHit{t, i};
-  const MenuTarget single[] = {MenuTarget::Back, MenuTarget::Led, MenuTarget::Flip, MenuTarget::Clear};
+  const MenuTarget single[] = {MenuTarget::Back, MenuTarget::Led, MenuTarget::Flip, MenuTarget::Clear,
+                               MenuTarget::Export};
   for (MenuTarget t : single)
     if (contains(menuButtonRect(t, 0), p)) return MenuHit{t, 0};
   return MenuHit{MenuTarget::None, 0};

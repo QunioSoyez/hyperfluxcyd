@@ -28,7 +28,7 @@ Rect mainButtonRect(MainTarget t);  // Play..Menu; others -> empty
 Rect bpmTextRect();                 // BPM number between - and +
 
 // ---- menu ----
-enum class MenuTarget { None, Back, Preset, Slot, Swing, Volume, Led, Flip, Clear, ConfirmYes, ConfirmNo };
+enum class MenuTarget { None, Back, Preset, Slot, Swing, Volume, Led, Flip, Clear, Export, ConfirmYes, ConfirmNo };
 struct MenuHit {
   MenuTarget target;
   int index;  // Preset 0-3, Slot 0-2, Swing 0-2, Volume 0-3; 0 otherwise

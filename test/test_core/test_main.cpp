@@ -8,6 +8,7 @@
 #include "hold_detector.h"
 #include "layout.h"
 #include "led_color.h"
+#include "midi_export.h"
 #include "mixer.h"
 #include "pattern.h"
 #include "presets.h"
@@ -663,6 +664,7 @@ void test_menu_hits() {
   checkMenu(MenuTarget::Led, 0);
   checkMenu(MenuTarget::Flip, 0);
   checkMenu(MenuTarget::Clear, 0);
+  checkMenu(MenuTarget::Export, 0);
   TEST_ASSERT_TRUE(hitMenu(Point{-1, -1}, false).target == MenuTarget::None);
   // With the confirm dialog open, only Yes / No respond.
   const Rect yes = menuButtonRect(MenuTarget::ConfirmYes, 0), no = menuButtonRect(MenuTarget::ConfirmNo, 0);
@@ -671,6 +673,7 @@ void test_menu_hits() {
   TEST_ASSERT_TRUE(hitMenu(center(no), true).target == MenuTarget::ConfirmNo);
   TEST_ASSERT_TRUE(hitMenu(center(menuButtonRect(MenuTarget::Back, 0)), true).target == MenuTarget::None);
   TEST_ASSERT_TRUE(hitMenu(center(menuButtonRect(MenuTarget::Clear, 0)), true).target == MenuTarget::None);
+  TEST_ASSERT_TRUE(hitMenu(center(menuButtonRect(MenuTarget::Export, 0)), true).target == MenuTarget::None);
   // And without it, Yes / No don't exist.
   TEST_ASSERT_TRUE(hitMenu(center(yes), false).target != MenuTarget::ConfirmYes);
 }
@@ -680,7 +683,7 @@ void test_menu_layout_fits() {
   struct Item { MenuTarget t; int n; };
   const Item items[] = {{MenuTarget::Back, 1},   {MenuTarget::Preset, 4}, {MenuTarget::Slot, 3},
                         {MenuTarget::Swing, 3},  {MenuTarget::Volume, 4}, {MenuTarget::Led, 1},
-                        {MenuTarget::Flip, 1},   {MenuTarget::Clear, 1}};
+                        {MenuTarget::Flip, 1},   {MenuTarget::Clear, 1},   {MenuTarget::Export, 1}};
   Rect all[20];
   int count = 0;
   for (const Item& it : items)
@@ -725,6 +728,206 @@ void test_row_colors_distinct() {
       TEST_ASSERT_NOT_EQUAL(rowColor565(a), rowColor565(b));
     }
   TEST_ASSERT_EQUAL_HEX16(((0xD8 & 0xF8) << 8) | ((0x5A & 0xFC) << 3) | (0x30 >> 3), rowColor565(0));
+}
+
+// ---------- MIDI export (Task 17) ----------
+
+struct MidiEv {
+  uint32_t tick;
+  uint8_t status, d1, d2;  // meta: status 0xFF, d1 = type, d2 = first data byte (or 0)
+};
+
+static uint32_t be32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]; }
+
+static uint32_t readVlq(const uint8_t* b, size_t& i) {
+  uint32_t v = 0;
+  for (;;) {
+    const uint8_t c = b[i++];
+    v = (v << 7) | (c & 0x7F);
+    if (!(c & 0x80)) return v;
+  }
+}
+
+// Checks the MThd / MTrk chunks and returns the track's events with absolute ticks. Meta data bytes for
+// tempo / time signature are copied into tempo[] / timeSig[] when given.
+static std::vector<MidiEv> parseMidi(const uint8_t* b, size_t len, uint8_t* tempo = nullptr, uint8_t* timeSig = nullptr) {
+  std::vector<MidiEv> evs;
+  TEST_ASSERT_TRUE(len >= 22);
+  TEST_ASSERT_EQUAL_MEMORY("MThd", b, 4);
+  TEST_ASSERT_EQUAL_MEMORY("MTrk", b + 14, 4);
+  TEST_ASSERT_EQUAL_UINT32(len - 22, be32(b + 18));
+  size_t i = 22;
+  uint32_t tick = 0;
+  while (i < len) {
+    tick += readVlq(b, i);
+    const uint8_t st = b[i++];
+    TEST_ASSERT_TRUE_MESSAGE(st & 0x80, "running status not expected");
+    if (st == 0xFF) {
+      const uint8_t type = b[i++];
+      size_t n = readVlq(b, i);
+      if (type == 0x51 && tempo) memcpy(tempo, b + i, 3);
+      if (type == 0x58 && timeSig) memcpy(timeSig, b + i, 4);
+      evs.push_back(MidiEv{tick, 0xFF, type, uint8_t(n ? b[i] : 0)});
+      i += n;
+    } else {
+      evs.push_back(MidiEv{tick, st, b[i], b[i + 1]});
+      i += 2;
+    }
+  }
+  TEST_ASSERT_EQUAL_size_t(len, i);
+  return evs;
+}
+
+static std::vector<MidiEv> notesOf(const std::vector<MidiEv>& evs) {
+  std::vector<MidiEv> out;
+  for (const MidiEv& e : evs)
+    if (e.status != 0xFF) out.push_back(e);
+  return out;
+}
+
+static void checkEndOfTrack(const std::vector<MidiEv>& evs) {
+  TEST_ASSERT_TRUE(!evs.empty());
+  const MidiEv& last = evs.back();
+  TEST_ASSERT_EQUAL_HEX8(0xFF, last.status);
+  TEST_ASSERT_EQUAL_HEX8(0x2F, last.d1);
+  TEST_ASSERT_EQUAL_UINT32(1920, last.tick);
+}
+
+void test_midi_step_ticks() {
+  TEST_ASSERT_EQUAL_UINT32(0, midiStepTick(0, Swing::Off));
+  TEST_ASSERT_EQUAL_UINT32(120, midiStepTick(1, Swing::Off));
+  TEST_ASSERT_EQUAL_UINT32(132, midiStepTick(1, Swing::Light));
+  TEST_ASSERT_EQUAL_UINT32(149, midiStepTick(1, Swing::Heavy));
+  TEST_ASSERT_EQUAL_UINT32(240, midiStepTick(2, Swing::Heavy));
+  TEST_ASSERT_EQUAL_UINT32(1800, midiStepTick(15, Swing::Off));
+  TEST_ASSERT_EQUAL_UINT32(1829, midiStepTick(15, Swing::Heavy));
+}
+
+void test_midi_header() {
+  Beat b = emptyBeat();
+  toggleStep(b, 0, 0);
+  uint8_t buf[MIDI_MAX_BYTES];
+  const size_t n = buildMidi(b, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 22);
+  const uint8_t head[14] = {0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(head, buf, 14);
+  TEST_ASSERT_EQUAL_MEMORY("MTrk", buf + 14, 4);
+  TEST_ASSERT_EQUAL_UINT32(n - 22, be32(buf + 18));
+}
+
+void test_midi_tempo() {
+  Beat b = emptyBeat();
+  uint8_t buf[MIDI_MAX_BYTES], tempo[3] = {0}, ts[4] = {0};
+  std::vector<MidiEv> evs = parseMidi(buf, buildMidi(b, buf, sizeof(buf)), tempo, ts);
+  const uint8_t t120[3] = {0x07, 0xA1, 0x20};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(t120, tempo, 3);
+  const uint8_t sig[4] = {4, 2, 0x18, 8};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(sig, ts, 4);
+  bool sawSig = false;
+  for (const MidiEv& e : evs)
+    if (e.status == 0xFF && e.d1 == 0x58) sawSig = e.tick == 0;
+  TEST_ASSERT_TRUE(sawSig);
+  b.bpm = 90;
+  parseMidi(buf, buildMidi(b, buf, sizeof(buf)), tempo);
+  const uint8_t t90[3] = {0x0A, 0x2C, 0x2B};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(t90, tempo, 3);
+}
+
+void test_midi_notes() {
+  Beat b = emptyBeat();
+  toggleStep(b, 0, 0);  // kick, step 1
+  toggleStep(b, 3, 4);  // clap, step 5
+  uint8_t buf[MIDI_MAX_BYTES];
+  const std::vector<MidiEv> evs = parseMidi(buf, buildMidi(b, buf, sizeof(buf)));
+  const std::vector<MidiEv> notes = notesOf(evs);
+  const MidiEv want[4] = {{0, 0x99, 36, 100}, {60, 0x89, 36, 0}, {480, 0x99, 39, 100}, {540, 0x89, 39, 0}};
+  TEST_ASSERT_EQUAL_size_t(4, notes.size());
+  for (int k = 0; k < 4; ++k) {
+    TEST_ASSERT_EQUAL_UINT32(want[k].tick, notes[k].tick);
+    TEST_ASSERT_EQUAL_HEX8(want[k].status, notes[k].status);
+    TEST_ASSERT_EQUAL_UINT8(want[k].d1, notes[k].d1);
+    TEST_ASSERT_EQUAL_UINT8(want[k].d2, notes[k].d2);
+  }
+  checkEndOfTrack(evs);
+}
+
+void test_midi_muted_rows_skipped() {
+  Beat b = emptyBeat();
+  toggleStep(b, 0, 0);
+  toggleStep(b, 3, 4);
+  toggleMute(b, 0);
+  uint8_t buf[MIDI_MAX_BYTES];
+  const std::vector<MidiEv> notes = notesOf(parseMidi(buf, buildMidi(b, buf, sizeof(buf))));
+  TEST_ASSERT_EQUAL_size_t(2, notes.size());
+  for (const MidiEv& e : notes) TEST_ASSERT_TRUE(e.d1 != 36);
+}
+
+void test_midi_swing_applied() {
+  Beat b = emptyBeat();
+  b.swing = Swing::Heavy;
+  for (int s = 0; s < 4; ++s) toggleStep(b, 2, s);
+  uint8_t buf[MIDI_MAX_BYTES];
+  const std::vector<MidiEv> notes = notesOf(parseMidi(buf, buildMidi(b, buf, sizeof(buf))));
+  std::vector<uint32_t> ons;
+  for (const MidiEv& e : notes)
+    if (e.status == 0x99) {
+      TEST_ASSERT_EQUAL_UINT8(42, e.d1);
+      ons.push_back(e.tick);
+    }
+  TEST_ASSERT_EQUAL_size_t(4, ons.size());
+  TEST_ASSERT_EQUAL_UINT32(0, ons[0]);
+  TEST_ASSERT_EQUAL_UINT32(149, ons[1]);
+  TEST_ASSERT_EQUAL_UINT32(240, ons[2]);
+  TEST_ASSERT_EQUAL_UINT32(389, ons[3]);
+}
+
+void test_midi_empty_beat() {
+  Beat b = emptyBeat();
+  uint8_t buf[MIDI_MAX_BYTES];
+  const std::vector<MidiEv> evs = parseMidi(buf, buildMidi(b, buf, sizeof(buf)));
+  TEST_ASSERT_EQUAL_size_t(0, notesOf(evs).size());
+  checkEndOfTrack(evs);
+}
+
+void test_midi_full_pattern_fits() {
+  Beat b = emptyBeat();
+  b.swing = Swing::Heavy;
+  b.bpm = 180;
+  for (int r = 0; r < ROWS; ++r) b.steps[r] = 0xFFFF;
+  uint8_t buf[MIDI_MAX_BYTES];
+  const size_t n = buildMidi(b, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  const std::vector<MidiEv> evs = parseMidi(buf, n);  // VLQ deltas are unsigned: ticks never go backwards
+  TEST_ASSERT_EQUAL_size_t(2 * ROWS * STEPS, notesOf(evs).size());
+  checkEndOfTrack(evs);
+  uint8_t small[20];
+  TEST_ASSERT_EQUAL_size_t(0, buildMidi(b, small, sizeof(small)));
+}
+
+void test_export_name() {
+  char s[32];
+  exportName(0, 3, s, sizeof(s));
+  TEST_ASSERT_EQUAL_STRING("BEAT1-003.mid", s);
+  exportName(2, 12, s, sizeof(s));
+  TEST_ASSERT_EQUAL_STRING("BEAT3-012.mid", s);
+}
+
+void test_export_parse() {
+  TEST_ASSERT_EQUAL_INT(7, parseExportNumber("BEAT1-007.mid", 0));
+  TEST_ASSERT_EQUAL_INT(7, parseExportNumber("beat1-007.MID", 0));
+  TEST_ASSERT_EQUAL_INT(10, parseExportNumber("/HyperFlux/BEAT1-010.mid", 0));
+  TEST_ASSERT_EQUAL_INT(-1, parseExportNumber("BEAT2-007.mid", 0));
+  TEST_ASSERT_EQUAL_INT(-1, parseExportNumber("BEAT1-7.mid", 0));
+  TEST_ASSERT_EQUAL_INT(-1, parseExportNumber("BEAT1-007.txt", 0));
+  TEST_ASSERT_EQUAL_INT(-1, parseExportNumber("notes.txt", 0));
+}
+
+void test_export_next_number() {
+  TEST_ASSERT_EQUAL_INT(1, nextExportNumber(-1));
+  TEST_ASSERT_EQUAL_INT(1, nextExportNumber(0));
+  TEST_ASSERT_EQUAL_INT(6, nextExportNumber(5));
+  TEST_ASSERT_EQUAL_INT(999, nextExportNumber(998));
+  TEST_ASSERT_EQUAL_INT(-1, nextExportNumber(999));
 }
 
 int main() {
@@ -785,5 +988,16 @@ int main() {
   RUN_TEST(test_led_single_row);
   RUN_TEST(test_led_mix);
   RUN_TEST(test_row_colors_distinct);
+  RUN_TEST(test_midi_step_ticks);
+  RUN_TEST(test_midi_header);
+  RUN_TEST(test_midi_tempo);
+  RUN_TEST(test_midi_notes);
+  RUN_TEST(test_midi_muted_rows_skipped);
+  RUN_TEST(test_midi_swing_applied);
+  RUN_TEST(test_midi_empty_beat);
+  RUN_TEST(test_midi_full_pattern_fits);
+  RUN_TEST(test_export_name);
+  RUN_TEST(test_export_parse);
+  RUN_TEST(test_export_next_number);
   return UNITY_END();
 }

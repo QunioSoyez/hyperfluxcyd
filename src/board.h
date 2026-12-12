@@ -19,6 +19,15 @@ constexpr int PIN_LED_G = 16;
 constexpr int PIN_LED_B = 17;
 constexpr int PIN_LDR = 34;      // light sensor
 
+// microSD slot: standard VSPI pins. Touch uses the VSPI bus too, so the SD card only gets it during
+// an export (src/sd_export.cpp).
+constexpr int PIN_SD_SCK = 18;
+constexpr int PIN_SD_MISO = 19;
+constexpr int PIN_SD_MOSI = 23;
+constexpr int PIN_SD_CS = 5;
+constexpr uint32_t SD_FREQ = 4000000;  // 4 MHz: safe for any card
+constexpr uint32_t EXPORT_MSG_MS = 2500;  // how long the export result message stays up
+
 constexpr uint32_t SAMPLE_RATE = 22050;  // audio engine rate (fallback 16000)
 
 // Splash, idle and backlight.
