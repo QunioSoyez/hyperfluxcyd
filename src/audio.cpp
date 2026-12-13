@@ -86,6 +86,10 @@ void audioTask(void*) {
 }  // namespace
 
 void audioBegin() {
+  // ESP32-32E board: GPIO 4 enables the speaker amp (LOW = on). Leave it on; the DAC idles at
+  // mid-scale (silence) when stopped.
+  pinMode(PIN_AMP_EN, OUTPUT);
+  digitalWrite(PIN_AMP_EN, LOW);
   sharedBeat = emptyBeat();
   i2s_config_t cfg = {};
   cfg.mode = i2s_mode_t(I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_DAC_BUILT_IN);

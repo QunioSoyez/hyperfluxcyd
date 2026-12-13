@@ -3,7 +3,7 @@
 
 #include "gesture.h"
 
-// ESP32-2432S028R (CYD) pins and app constants. The TFT pins live in platformio.ini (TFT_eSPI flags).
+// 2.8" ESP32-32E CYD-style board (LCDWiki E32R28T, USB-C) pins and app constants. The TFT pins live in platformio.ini (TFT_eSPI flags).
 
 // Touch: XPT2046 on its own VSPI bus.
 constexpr int PIN_TOUCH_CLK = 25;  // also DAC channel 1 - never enable that DAC channel
@@ -14,10 +14,11 @@ constexpr int PIN_TOUCH_IRQ = 36;
 
 constexpr int PIN_BL = 21;       // TFT backlight (LEDC PWM)
 constexpr int PIN_SPEAKER = 26;  // DAC channel 2, through the board's amp to the speaker connector
-constexpr int PIN_LED_R = 4;     // rear RGB LED, active LOW
+constexpr int PIN_AMP_EN = 4;    // speaker amp enable: LOW = on, HIGH = off (ESP32-32E board)
+constexpr int PIN_LED_R = 22;    // rear RGB LED, active LOW (GPIO 4 on the older ESP32-2432S028R)
 constexpr int PIN_LED_G = 16;
 constexpr int PIN_LED_B = 17;
-constexpr int PIN_LDR = 34;      // light sensor
+constexpr int PIN_LDR = 34;      // battery ADC on this board, not a light sensor (unused)
 
 // microSD slot: standard VSPI pins. Touch uses the VSPI bus too, so the SD card only gets it during
 // an export (src/sd_export.cpp).
